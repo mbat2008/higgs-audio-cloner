@@ -3,7 +3,9 @@ set -euo pipefail
 
 STUDIO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV="${HIGGS_VENV:-$HOME/higgs-venv}"
-FP8_DIR="${HIGGS_FP8_DIR:-$HOME/higgs-audio-v3-tts-4b-fp8}"
+MODELS_DIR="${HIGGS_MODELS_DIR:-$STUDIO_DIR/models}"
+BF16_DIR="${HIGGS_BF16_DIR:-$MODELS_DIR/chiaki-higgs-v3-native}"
+FP8_DIR="${HIGGS_FP8_DIR:-$MODELS_DIR/chiaki-higgs-v3-tts-4b-fp8}"
 SGLANG_PORT="${SGLANG_PORT:-8000}"
 WEB_PORT="${WEB_PORT:-7860}"
 USE_CPU=0
@@ -15,7 +17,7 @@ for arg in "$@"; do
 done
 
 if [[ ! -d "$VENV" ]]; then
-  echo "Error: Virtual environment not found at $VENV. Run ./install.sh first."
+  echo "Error: Virtual environment not found at $VENV. Run ./setup.sh first."
   exit 1
 fi
 
@@ -34,13 +36,17 @@ export NVCC_PREPEND_FLAGS="${NVCC_PREPEND_FLAGS:--DCCCL_DISABLE_CTK_COMPATIBILIT
 export SGLANG_ENABLE_JIT_DEEPGEMM="${SGLANG_ENABLE_JIT_DEEPGEMM:-0}"
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 
-# Pick model path (prefer pre-quantized FP8 directory if present)
+# Pick model path (prefer pre-quantized FP8 checkpoint for 8 GB VRAM GPUs)
 if [[ -n "${HIGGS_MODEL:-}" ]]; then
   MODEL="$HIGGS_MODEL"
-elif [[ -d "$FP8_DIR" && -f "$FP8_DIR/model.safetensors" ]]; then
+elif [[ -d "$FP8_DIR" && ( -f "$FP8_DIR/model.safetensors" || -f "$FP8_DIR/model.safetensors.index.json" ) ]]; then
   MODEL="$FP8_DIR"
+elif [[ -d "$BF16_DIR" && ( -f "$BF16_DIR/model.safetensors" || -f "$BF16_DIR/model.safetensors.index.json" ) ]]; then
+  MODEL="$BF16_DIR"
 else
-  MODEL="bosonai/higgs-audio-v3-tts-4b"
+  echo "Error: Model weights not found in $FP8_DIR or $BF16_DIR."
+  echo "Run ./setup.sh (after authenticating with HF_TOKEN or 'hf auth login') to download and quantize mbat2008/chiaki-higgs-v3-native."
+  exit 1
 fi
 
 # Auto-detect NVIDIA GPU VRAM (in MiB)

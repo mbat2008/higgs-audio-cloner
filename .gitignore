@@ -1,3 +1,9 @@
+# Model weights (hosted on Hugging Face, never commit to Git)
+models/
+*.safetensors
+*.bin
+*.pt
+
 # Personal voices, generated clips & runtime logs
 voices/
 outputs/

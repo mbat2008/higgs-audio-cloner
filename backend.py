@@ -40,14 +40,14 @@ HISTORY_DB = OUTPUTS_DIR / "history.json"
 CHIAKI_LIBRARY = ReferenceLibrary(VOICES_DIR / "chiaki_library" / "index.json")
 
 SGLANG_URL = os.environ.get("SGLANG_URL", "http://127.0.0.1:8000").rstrip("/")
-DEFAULT_MODEL = os.environ.get("HIGGS_MODEL", "bosonai/higgs-audio-v3-tts-4b")
+DEFAULT_MODEL = os.environ.get("HIGGS_MODEL", "mbat2008/chiaki-higgs-v3-native")
 SAMPLE_RATE = 24000
 BYTES_PER_SEC_PCM16 = SAMPLE_RATE * 2  # 24kHz mono 16-bit PCM = 48,000 bytes/sec
 AUDIO_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".webm", ".opus"}
 
 app = FastAPI(title="Higgs Audio v3 Studio")
 
-# Exact 43 official inline acting tags from bosonai/higgs-audio-v3-tts-4b PROMPTING.md
+# Official 43 inline acting tags supported by Higgs Audio v3
 INLINE_TAGS = {
     "emotion": [
         {"label": "Affection", "tag": "<|emotion:affection|>"},
