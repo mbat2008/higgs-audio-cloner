@@ -119,7 +119,7 @@ def main():
         else:
             shutil.copy2(item, dst_item)
 
-    # Write updated config.json with serialized FP8 quantization_config
+    # Write updated config.json with serialized FP8 quantization_config (no sampling fields)
     cfg = json.loads((src_dir / "config.json").read_text(encoding="utf-8"))
     quant_cfg = {
         "quant_method": "fp8",
@@ -129,6 +129,24 @@ def main():
     if isinstance(cfg.get("text_config"), dict):
         cfg["text_config"]["quantization_config"] = quant_cfg
     (dst_dir / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+    # Ensure generation_config.json exists with conservative sampling defaults
+    gen_cfg_dst = dst_dir / "generation_config.json"
+    if not gen_cfg_dst.exists():
+        text_cfg = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else {}
+        eos_id = text_cfg.get("eos_token_id", 151643)
+        bos_id = text_cfg.get("bos_token_id", 151643)
+        gen_cfg = {
+            "bos_token_id": bos_id,
+            "eos_token_id": eos_id,
+            "pad_token_id": eos_id,
+            "do_sample": True,
+            "temperature": 0.6,
+            "top_p": 0.85,
+            "top_k": 50,
+            "repetition_penalty": 1.12,
+        }
+        gen_cfg_dst.write_text(json.dumps(gen_cfg, indent=2), encoding="utf-8")
 
     # Quantize linear weights to float8_e4m3fn + per-tensor float32 weight_scale on CPU
     src_files = find_safetensor_files(src_dir)

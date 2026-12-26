@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Higgs Audio v3 Studio</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
 </head>
 <body>
   <div class="app-shell">
@@ -99,6 +99,18 @@
               <input id="gainSlider" type="range" min="-12" max="12" step="0.5" value="0" />
             </div>
             <button id="resetTuningBtn" class="btn btn-ghost btn-sm" title="Reset to voice defaults">Reset</button>
+          </div>
+
+          <!-- Sampling Controls (Voice Stability & Emotion Consistency) -->
+          <div class="tuning-bar">
+            <div class="slider-group">
+              <label for="tempSlider">Temp <span id="tempVal">0.60</span></label>
+              <input id="tempSlider" type="range" min="0.0" max="1.5" step="0.05" value="0.6" />
+            </div>
+            <div class="slider-group" style="max-width: 110px;">
+              <label for="seedInput">Seed</label>
+              <input id="seedInput" type="number" min="0" step="1" placeholder="auto" style="background: var(--bg-input, #1a1b26); color: inherit; border: 1px solid var(--border, #2e3248); border-radius: 6px; padding: 3px 6px; font-size: 0.85rem; width: 100%;" />
+            </div>
           </div>
 
           <div class="generate-row">
@@ -259,6 +271,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

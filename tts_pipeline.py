@@ -9,10 +9,81 @@ from typing import Optional
 
 import numpy as np
 
-# Tuned sampling defaults to eliminate random token stutters
-DEFAULT_TEMPERATURE = 0.65
-DEFAULT_TOP_P = 0.88
-DEFAULT_REPETITION_PENALTY = 1.15
+# Conservative sampling defaults matching generation_config.json for voice stability
+DEFAULT_TEMPERATURE = 0.6
+DEFAULT_TOP_P = 0.85
+DEFAULT_TOP_K = 50
+DEFAULT_REPETITION_PENALTY = 1.12
+
+DEFAULT_GENERATION_CONFIG = {
+    "bos_token_id": 151643,
+    "eos_token_id": 151643,
+    "pad_token_id": 151643,
+    "do_sample": True,
+    "temperature": DEFAULT_TEMPERATURE,
+    "top_p": DEFAULT_TOP_P,
+    "top_k": DEFAULT_TOP_K,
+    "repetition_penalty": DEFAULT_REPETITION_PENALTY,
+}
+
+
+def build_sampling_params(
+    temperature: Optional[float] = None,
+    top_p: Optional[float] = None,
+    top_k: Optional[int] = None,
+    repetition_penalty: Optional[float] = None,
+    seed: Optional[int] = None,
+    *,
+    for_transformers: bool = False,
+) -> dict:
+    """Build validated sampling kwargs for SGLang-Omni or transformers.model.generate().
+
+    When temperature == 0.0, switches cleanly to greedy decoding (do_sample=False)
+    and omits temperature/top_p/top_k for transformers so generate() never errors out.
+    """
+    temp = DEFAULT_TEMPERATURE if temperature is None else max(0.0, float(temperature))
+    p = DEFAULT_TOP_P if top_p is None else min(1.0, max(0.01, float(top_p)))
+    k = DEFAULT_TOP_K if top_k is None else int(top_k)
+    rep = (
+        DEFAULT_REPETITION_PENALTY
+        if repetition_penalty is None
+        else min(2.0, max(0.01, float(repetition_penalty)))
+    )
+
+    if for_transformers:
+        if temp == 0.0:
+            params: dict = {
+                "do_sample": False,
+                "repetition_penalty": rep,
+            }
+        else:
+            params = {
+                "do_sample": True,
+                "temperature": temp,
+                "top_p": p,
+                "top_k": k,
+                "repetition_penalty": rep,
+            }
+        return params
+
+    # SGLang-Omni /v1/audio/speech payload fields
+    if temp == 0.0:
+        params = {
+            "temperature": 0.0,
+            "repetition_penalty": rep,
+        }
+    else:
+        params = {
+            "temperature": temp,
+            "top_p": p,
+            "top_k": k,
+            "repetition_penalty": rep,
+        }
+    if seed is not None:
+        seed_int = int(seed)
+        if seed_int >= 0:
+            params["seed"] = seed_int
+    return params
 
 # Chunking limits to eliminate boundary hitches
 MAX_SENTENCES_PER_CHUNK = 3

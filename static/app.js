@@ -148,6 +148,8 @@ function applyVoiceDefaultsToSliders() {
   $("pitchSlider").value = v.pitch_semitones ?? 0;
   $("speedSlider").value = v.speed ?? 1.0;
   $("gainSlider").value = v.gain_db ?? 0;
+  if ($("tempSlider")) $("tempSlider").value = 0.6;
+  if ($("seedInput")) $("seedInput").value = "";
   updateSliderLabels();
 }
 
@@ -158,6 +160,10 @@ function updateSliderLabels() {
   $("pitchVal").textContent = `${p > 0 ? "+" : ""}${p.toFixed(1)} st`;
   $("speedVal").textContent = `${s.toFixed(2)}x`;
   $("gainVal").textContent = `${g > 0 ? "+" : ""}${g.toFixed(1)} dB`;
+  if ($("tempSlider") && $("tempVal")) {
+    const t = parseFloat($("tempSlider").value);
+    $("tempVal").textContent = t === 0 ? "0.00 (greedy)" : t.toFixed(2);
+  }
 }
 
 function updateModalSliderLabels() {
@@ -209,6 +215,13 @@ async function generateSpeech() {
   }, 200);
 
   try {
+    const temperature = $("tempSlider") ? parseFloat($("tempSlider").value) : 0.6;
+    const seed =
+      $("seedInput") && $("seedInput").value.trim() !== ""
+        ? parseInt($("seedInput").value, 10)
+        : null;
+    console.log("[GENERATE] sampling:", { temperature, seed });
+
     const res = await fetch("/api/generate/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -216,6 +229,8 @@ async function generateSpeech() {
         text,
         voice_id: state.activeVoiceId,
         mood: $("moodSelect") ? $("moodSelect").value : "auto",
+        temperature,
+        seed,
         pitch_semitones: parseFloat($("pitchSlider").value),
         speed: parseFloat($("speedSlider").value),
         gain_db: parseFloat($("gainSlider").value),
@@ -648,6 +663,10 @@ function bindEvents() {
   $("pitchSlider").addEventListener("input", updateSliderLabels);
   $("speedSlider").addEventListener("input", updateSliderLabels);
   $("gainSlider").addEventListener("input", updateSliderLabels);
+  if ($("tempSlider")) {
+    $("tempSlider").addEventListener("input", updateSliderLabels);
+    $("tempSlider").addEventListener("change", updateSliderLabels);
+  }
   $("resetTuningBtn").addEventListener("click", applyVoiceDefaultsToSliders);
 
   $("modalPitch").addEventListener("input", updateModalSliderLabels);

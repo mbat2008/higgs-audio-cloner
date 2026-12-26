@@ -20,8 +20,10 @@ from pydantic import BaseModel
 from tts_pipeline import (
     DEFAULT_REPETITION_PENALTY,
     DEFAULT_TEMPERATURE,
+    DEFAULT_TOP_K,
     DEFAULT_TOP_P,
     ReferenceLibrary,
+    build_sampling_params,
     chunk_text_for_tts,
     preprocess_text_for_tts,
     stitch_pcm16_chunks,
@@ -46,6 +48,14 @@ BYTES_PER_SEC_PCM16 = SAMPLE_RATE * 2  # 24kHz mono 16-bit PCM = 48,000 bytes/se
 AUDIO_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".webm", ".opus"}
 
 app = FastAPI(title="Higgs Audio v3 Studio")
+
+
+@app.middleware("http")
+async def disable_static_cache(request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, must-revalidate"
+    return response
 
 # Official 43 inline acting tags supported by Higgs Audio v3
 INLINE_TAGS = {
@@ -472,31 +482,43 @@ def build_sglang_payload(
     references: Optional[list[dict]] = None,
     temperature: Optional[float] = None,
     top_p: Optional[float] = None,
+    top_k: Optional[int] = None,
     repetition_penalty: Optional[float] = None,
+    seed: Optional[int] = None,
 ):
     final_input = text
     prefix = (voice.get("default_prefix") or "").strip()
     if prefix and not final_input.startswith(prefix):
         final_input = f"{prefix} {final_input}"
 
+    sampling = build_sampling_params(
+        temperature=temperature,
+        top_p=top_p,
+        top_k=top_k,
+        repetition_penalty=repetition_penalty,
+        seed=seed,
+        for_transformers=False,
+    )
+
     payload = {
         "model": DEFAULT_MODEL,
         "voice": "default",
         "input": final_input,
         "response_format": "pcm" if stream else "wav",
-        "temperature": DEFAULT_TEMPERATURE if temperature is None else float(temperature),
-        "top_p": DEFAULT_TOP_P if top_p is None else float(top_p),
-        "repetition_penalty": (
-            DEFAULT_REPETITION_PENALTY
-            if repetition_penalty is None
-            else float(repetition_penalty)
-        ),
+        **sampling,
     }
     if stream:
         payload["stream"] = True
 
     if references:
         payload["references"] = references
+
+    do_sample = sampling.get("temperature", DEFAULT_TEMPERATURE) > 0.0
+    print(
+        f"[SAMPLING] temperature={sampling.get('temperature')} seed={sampling.get('seed', None)} "
+        f"do_sample={do_sample} top_p={sampling.get('top_p', 'omitted')} top_k={sampling.get('top_k', 'omitted')}",
+        flush=True,
+    )
     return final_input, payload
 
 
@@ -752,7 +774,9 @@ class GenerateRequest(BaseModel):
     mood: Optional[str] = "auto"
     temperature: Optional[float] = None
     top_p: Optional[float] = None
+    top_k: Optional[int] = None
     repetition_penalty: Optional[float] = None
+    seed: Optional[int] = None
     pitch_semitones: Optional[float] = None
     speed: Optional[float] = None
     gain_db: Optional[float] = None
@@ -832,7 +856,9 @@ async def generate_speech_stream(req: GenerateRequest):
                         references=locked_refs,
                         temperature=req.temperature,
                         top_p=req.top_p,
+                        top_k=req.top_k,
                         repetition_penalty=req.repetition_penalty,
+                        seed=req.seed,
                     )
                     chunk_buf = bytearray()
                     async with client.stream(
@@ -937,6 +963,14 @@ async def generate_speech_stream(req: GenerateRequest):
             raw_wav.unlink(missing_ok=True)
 
         elapsed = round(time.time() - start_time, 2)
+        effective_sampling = build_sampling_params(
+            temperature=req.temperature,
+            top_p=req.top_p,
+            top_k=req.top_k,
+            repetition_penalty=req.repetition_penalty,
+            seed=req.seed,
+            for_transformers=False,
+        )
         entry = {
             "id": item_id,
             "text": text,
@@ -946,6 +980,11 @@ async def generate_speech_stream(req: GenerateRequest):
             "voice_name": voice["name"],
             "mood": ref_meta["mood"] if ref_meta else (req.mood or "auto"),
             "ref_clip_id": ref_meta["id"] if ref_meta else None,
+            "temperature": effective_sampling.get("temperature"),
+            "top_p": effective_sampling.get("top_p"),
+            "top_k": effective_sampling.get("top_k"),
+            "repetition_penalty": effective_sampling.get("repetition_penalty"),
+            "seed": effective_sampling.get("seed"),
             "pitch_semitones": pitch,
             "speed": speed,
             "gain_db": gain,
@@ -997,7 +1036,9 @@ async def generate_speech(req: GenerateRequest):
                     references=locked_refs,
                     temperature=req.temperature,
                     top_p=req.top_p,
+                    top_k=req.top_k,
                     repetition_penalty=req.repetition_penalty,
+                    seed=req.seed,
                 )
                 resp = await client.post(f"{SGLANG_URL}/v1/audio/speech", json=payload)
                 if resp.status_code != 200:
@@ -1037,6 +1078,14 @@ async def generate_speech(req: GenerateRequest):
 
     elapsed = round(time.time() - start_time, 2)
     gen_sec = round(len(stitched_pcm) / BYTES_PER_SEC_PCM16, 2)
+    effective_sampling = build_sampling_params(
+        temperature=req.temperature,
+        top_p=req.top_p,
+        top_k=req.top_k,
+        repetition_penalty=req.repetition_penalty,
+        seed=req.seed,
+        for_transformers=False,
+    )
     entry = {
         "id": item_id,
         "text": text,
@@ -1046,6 +1095,11 @@ async def generate_speech(req: GenerateRequest):
         "voice_name": voice["name"],
         "mood": ref_meta["mood"] if ref_meta else (req.mood or "auto"),
         "ref_clip_id": ref_meta["id"] if ref_meta else None,
+        "temperature": effective_sampling.get("temperature"),
+        "top_p": effective_sampling.get("top_p"),
+        "top_k": effective_sampling.get("top_k"),
+        "repetition_penalty": effective_sampling.get("repetition_penalty"),
+        "seed": effective_sampling.get("seed"),
         "pitch_semitones": pitch,
         "speed": speed,
         "gain_db": gain,
