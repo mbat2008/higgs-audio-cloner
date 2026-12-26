@@ -32,6 +32,41 @@ if [[ -z "${CUDA_HOME:-}" ]]; then
   fi
 fi
 
+# Self-heal CUDA lib64, unversioned lib*.so, and stubs/libcuda.so symlinks for FlashInfer JIT linking
+if [[ -n "${CUDA_HOME:-}" && -d "$CUDA_HOME/lib" ]]; then
+  [[ -e "$CUDA_HOME/lib64" ]] || ln -sfn lib "$CUDA_HOME/lib64" 2>/dev/null || true
+  if [[ ! -e "$CUDA_HOME/lib/libcudart.so" ]]; then
+    (
+      cd "$CUDA_HOME/lib"
+      for f in lib*.so.*; do
+        [[ -e "$f" ]] || continue
+        base="${f%%.so.*}.so"
+        [[ -e "$base" ]] || ln -s "$f" "$base" 2>/dev/null || true
+      done
+    )
+  fi
+  if [[ ! -e "$CUDA_HOME/lib/stubs/libcuda.so" ]]; then
+    HOST_LIBCUDA=""
+    for candidate in \
+      /usr/lib/x86_64-linux-gnu/libcuda.so.1 \
+      /usr/lib/wsl/lib/libcuda.so.1 \
+      /usr/lib/libcuda.so.1 \
+      /usr/lib64/libcuda.so.1; do
+      if [[ -e "$candidate" ]]; then
+        HOST_LIBCUDA="$candidate"
+        break
+      fi
+    done
+    if [[ -z "$HOST_LIBCUDA" ]] && command -v ldconfig >/dev/null 2>&1; then
+      HOST_LIBCUDA="$(ldconfig -p 2>/dev/null | awk '/libcuda\.so\.1 .*x86-64/ {print $NF; exit}' || true)"
+    fi
+    if [[ -n "$HOST_LIBCUDA" ]]; then
+      mkdir -p "$CUDA_HOME/lib/stubs" 2>/dev/null || true
+      ln -sfn "$HOST_LIBCUDA" "$CUDA_HOME/lib/stubs/libcuda.so" 2>/dev/null || true
+    fi
+  fi
+fi
+
 export NVCC_PREPEND_FLAGS="${NVCC_PREPEND_FLAGS:--DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK}"
 export SGLANG_ENABLE_JIT_DEEPGEMM="${SGLANG_ENABLE_JIT_DEEPGEMM:-0}"
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"

@@ -83,10 +83,10 @@ fi
 
 echo "      Installing sglang-omni, PyTorch/CUDA, and Web Studio dependencies..."
 "$UV_BIN" pip install --python "$VENV/bin/python" \
-  sglang-omni huggingface_hub safetensors fastapi uvicorn httpx python-multipart \
+  sglang-omni huggingface_hub safetensors ninja fastapi uvicorn httpx python-multipart \
   numpy soundfile librosa transformers
 
-# Create CUDA lib64 & unversioned .so symlinks if bundled nvidia/cu13 exists (needed for Blackwell JIT kernels)
+# Create CUDA lib64, unversioned .so, and stubs/libcuda.so symlinks for FlashInfer JIT linking
 NVCC_PATH="$(find "$VENV"/lib/python*/site-packages/nvidia -maxdepth 3 -name "nvcc" 2>/dev/null | head -n 1 || true)"
 if [[ -n "$NVCC_PATH" ]]; then
   CU_DIR="$(dirname "$(dirname "$NVCC_PATH")")"
@@ -100,6 +100,24 @@ if [[ -n "$NVCC_PATH" ]]; then
         [[ -e "$base" ]] || ln -s "$f" "$base"
       done
     )
+    HOST_LIBCUDA=""
+    for candidate in \
+      /usr/lib/x86_64-linux-gnu/libcuda.so.1 \
+      /usr/lib/wsl/lib/libcuda.so.1 \
+      /usr/lib/libcuda.so.1 \
+      /usr/lib64/libcuda.so.1; do
+      if [[ -e "$candidate" ]]; then
+        HOST_LIBCUDA="$candidate"
+        break
+      fi
+    done
+    if [[ -z "$HOST_LIBCUDA" ]] && command -v ldconfig >/dev/null 2>&1; then
+      HOST_LIBCUDA="$(ldconfig -p 2>/dev/null | awk '/libcuda\.so\.1 .*x86-64/ {print $NF; exit}' || true)"
+    fi
+    if [[ -n "$HOST_LIBCUDA" ]]; then
+      mkdir -p "$CU_DIR/lib/stubs"
+      ln -sfn "$HOST_LIBCUDA" "$CU_DIR/lib/stubs/libcuda.so"
+    fi
   fi
 fi
 
