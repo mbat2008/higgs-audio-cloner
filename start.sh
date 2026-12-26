@@ -23,9 +23,10 @@ source "$VENV/bin/activate"
 
 # Auto-locate bundled NVIDIA CUDA toolkit inside the venv (if system CUDA_HOME is not set)
 if [[ -z "${CUDA_HOME:-}" ]]; then
-  FOUND_CUDA="$(find "$VENV"/lib/python*/site-packages/nvidia -maxdepth 2 -name "nvcc" 2>/dev/null | head -n 1 || true)"
+  FOUND_CUDA="$(find "$VENV"/lib/python*/site-packages/nvidia -maxdepth 3 -name "nvcc" 2>/dev/null | head -n 1 || true)"
   if [[ -n "$FOUND_CUDA" ]]; then
     export CUDA_HOME="$(dirname "$(dirname "$FOUND_CUDA")")"
+    export PATH="$CUDA_HOME/bin:$PATH"
   fi
 fi
 
@@ -92,10 +93,10 @@ else
     --tts_engine.engine.sampling_backend pytorch \
     --tts_engine.engine.quantization fp8 \
     --tts_engine.engine.kv_cache_dtype fp8_e4m3 \
-    --tts_engine.engine.mem_fraction_static 0.85 \
+    --tts_engine.engine.mem_fraction_static 0.80 \
     --tts_engine.engine.max_running_requests 1 \
     --tts_engine.engine.disable_cuda_graph true \
-    --tts_engine.factory.max_new_tokens 1200 &
+    --tts_engine.factory.max_new_tokens 800 &
 fi
 SGLANG_PID=$!
 

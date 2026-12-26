@@ -1,6 +1,7 @@
 # Personal voices, generated clips & runtime logs
 voices/
 outputs/
+data/
 .browser-profile/
 *.log
 *.pid

@@ -17,6 +17,16 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from tts_pipeline import (
+    DEFAULT_REPETITION_PENALTY,
+    DEFAULT_TEMPERATURE,
+    DEFAULT_TOP_P,
+    ReferenceLibrary,
+    chunk_text_for_tts,
+    preprocess_text_for_tts,
+    stitch_pcm16_chunks,
+)
+
 BASE_DIR = Path(__file__).resolve().parent
 VOICES_DIR = BASE_DIR / "voices"
 OUTPUTS_DIR = BASE_DIR / "outputs"
@@ -27,6 +37,7 @@ OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
 VOICES_DB = VOICES_DIR / "voices.json"
 HISTORY_DB = OUTPUTS_DIR / "history.json"
+CHIAKI_LIBRARY = ReferenceLibrary(VOICES_DIR / "chiaki_library" / "index.json")
 
 SGLANG_URL = os.environ.get("SGLANG_URL", "http://127.0.0.1:8000").rstrip("/")
 DEFAULT_MODEL = os.environ.get("HIGGS_MODEL", "bosonai/higgs-audio-v3-tts-4b")
@@ -415,7 +426,54 @@ def apply_audio_effects(
         raise RuntimeError(f"ffmpeg audio processing failed: {proc.stderr[-300:]}")
 
 
-def build_sglang_payload(text: str, voice: dict, stream: bool = False):
+def resolve_voice_reference(voice: dict, text: str, mood: Optional[str] = None) -> tuple[Optional[list[dict]], Optional[dict]]:
+    """Resolve locked reference conditioning (dynamic library if applicable, else static voice file)."""
+    use_chiaki_lib = (
+        voice.get("reference_library") == "chiaki_library"
+        or "chiaki" in (voice.get("name") or "").lower()
+    )
+    if use_chiaki_lib:
+        clip = CHIAKI_LIBRARY.select_reference(text=text, mood=mood)
+        if clip:
+            return (
+                [
+                    {
+                        "audio_path": clip["audio_path"],
+                        "text": clip.get("transcript") or "",
+                    }
+                ],
+                {
+                    "id": clip["id"],
+                    "mood": clip["mood"],
+                    "duration": clip["duration"],
+                    "transcript": clip.get("transcript", ""),
+                },
+            )
+
+    if voice.get("audio_file"):
+        ref_path = (VOICES_DIR / voice["audio_file"]).resolve()
+        if ref_path.exists():
+            return (
+                [
+                    {
+                        "audio_path": str(ref_path),
+                        "text": voice.get("ref_text") or "",
+                    }
+                ],
+                None,
+            )
+    return None, None
+
+
+def build_sglang_payload(
+    text: str,
+    voice: dict,
+    stream: bool = False,
+    references: Optional[list[dict]] = None,
+    temperature: Optional[float] = None,
+    top_p: Optional[float] = None,
+    repetition_penalty: Optional[float] = None,
+):
     final_input = text
     prefix = (voice.get("default_prefix") or "").strip()
     if prefix and not final_input.startswith(prefix):
@@ -426,19 +484,19 @@ def build_sglang_payload(text: str, voice: dict, stream: bool = False):
         "voice": "default",
         "input": final_input,
         "response_format": "pcm" if stream else "wav",
+        "temperature": DEFAULT_TEMPERATURE if temperature is None else float(temperature),
+        "top_p": DEFAULT_TOP_P if top_p is None else float(top_p),
+        "repetition_penalty": (
+            DEFAULT_REPETITION_PENALTY
+            if repetition_penalty is None
+            else float(repetition_penalty)
+        ),
     }
     if stream:
         payload["stream"] = True
 
-    if voice.get("audio_file"):
-        ref_path = (VOICES_DIR / voice["audio_file"]).resolve()
-        if ref_path.exists():
-            payload["references"] = [
-                {
-                    "audio_path": str(ref_path),
-                    "text": voice.get("ref_text") or "",
-                }
-            ]
+    if references:
+        payload["references"] = references
     return final_input, payload
 
 
@@ -479,6 +537,11 @@ async def get_status():
 @app.get("/api/tags")
 async def get_tags():
     return INLINE_TAGS
+
+
+@app.get("/api/library")
+async def get_reference_library():
+    return CHIAKI_LIBRARY.summary() or {"total_clips": 0, "moods": [], "mood_counts": {}}
 
 
 @app.get("/api/voices")
@@ -686,6 +749,10 @@ async def get_voice_sample_audio(voice_id: str, sample_id: str):
 class GenerateRequest(BaseModel):
     text: str
     voice_id: str = "default"
+    mood: Optional[str] = "auto"
+    temperature: Optional[float] = None
+    top_p: Optional[float] = None
+    repetition_penalty: Optional[float] = None
     pitch_semitones: Optional[float] = None
     speed: Optional[float] = None
     gain_db: Optional[float] = None
@@ -696,25 +763,46 @@ def sse_event(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+def _strip_wav_header(data: bytes) -> bytes:
+    """Extract raw PCM16 frames if SGLang-Omni returned a RIFF/WAV payload."""
+    if data[:4] == b"RIFF" and len(data) > 44:
+        idx = data.find(b"data")
+        if idx != -1 and idx + 8 <= len(data):
+            return data[idx + 8 :]
+    return data
+
+
 @app.post("/api/generate/stream")
 async def generate_speech_stream(req: GenerateRequest):
-    """Stream real-time speech synthesis progress via SSE, then return the final WAV clip."""
+    """Stream real-time speech synthesis progress via SSE, with clean chunking & locked reference."""
     text = req.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Input text cannot be empty.")
 
     voices = get_voices_list()
     voice = next((v for v in voices if v["id"] == req.voice_id), DEFAULT_VOICE)
-    final_input, payload = build_sglang_payload(text, voice, stream=True)
+
+    # 1. Preprocess & split into 2-3 sentence chunks (<=380 chars, period-terminated)
+    text_chunks = chunk_text_for_tts(text)
+    if not text_chunks:
+        raise HTTPException(status_code=400, detail="Input text cannot be empty after normalization.")
+
+    # 2. Lock a single best-matching reference clip across all chunks
+    locked_refs, ref_meta = resolve_voice_reference(voice, text, mood=req.mood)
+    final_input = " ".join(text_chunks)
     est_sec = estimate_audio_seconds(final_input)
 
     async def event_generator():
         start_time = time.time()
-        has_ref = bool(voice.get("audio_file"))
+        ref_label = (
+            f"{voice['name']} [{ref_meta['mood']}]"
+            if ref_meta
+            else voice["name"]
+        )
         init_stage = (
-            f"Encoding reference voice ({voice['name']}) & prompt..."
-            if has_ref
-            else "Preparing prompt & starting GPU synthesis..."
+            f"Encoding locked reference ({ref_label}) for {len(text_chunks)} chunk(s)..."
+            if locked_refs
+            else f"Preparing {len(text_chunks)} chunk(s) & starting GPU synthesis..."
         )
         yield sse_event(
             "progress",
@@ -728,55 +816,75 @@ async def generate_speech_stream(req: GenerateRequest):
             },
         )
 
-        pcm_buf = bytearray()
-        chunks = 0
+        pcm_chunks: list[bytes] = []
+        total_pcm_bytes = 0
+        net_chunks = 0
         first_chunk_time = None
         last_emit = 0.0
 
         try:
             async with httpx.AsyncClient(timeout=600.0) as client:
-                async with client.stream(
-                    "POST", f"{SGLANG_URL}/v1/audio/speech", json=payload
-                ) as resp:
-                    if resp.status_code != 200:
-                        body = (await resp.aread()).decode("utf-8", errors="replace")[:500]
-                        yield sse_event(
-                            "error",
-                            {"detail": f"SGLang-Omni returned error ({resp.status_code}): {body}"},
-                        )
-                        return
-
-                    async for chunk in resp.aiter_bytes():
-                        if not chunk:
-                            continue
-                        now = time.time()
-                        if first_chunk_time is None:
-                            first_chunk_time = now
-                        pcm_buf.extend(chunk)
-                        chunks += 1
-
-                        if now - last_emit >= 0.15:
-                            last_emit = now
-                            gen_sec = len(pcm_buf) / BYTES_PER_SEC_PCM16
-                            elapsed = now - start_time
-                            synth_elapsed = max(0.05, now - first_chunk_time)
-                            ratio = gen_sec / max(est_sec, 0.5)
-                            if ratio <= 1.0:
-                                pct = int(12 + ratio * 76)
-                            else:
-                                pct = int(min(94, 88 + (ratio - 1.0) * 6))
+                for c_idx, chunk_text in enumerate(text_chunks, 1):
+                    _, payload = build_sglang_payload(
+                        chunk_text,
+                        voice,
+                        stream=True,
+                        references=locked_refs,
+                        temperature=req.temperature,
+                        top_p=req.top_p,
+                        repetition_penalty=req.repetition_penalty,
+                    )
+                    chunk_buf = bytearray()
+                    async with client.stream(
+                        "POST", f"{SGLANG_URL}/v1/audio/speech", json=payload
+                    ) as resp:
+                        if resp.status_code != 200:
+                            body = (await resp.aread()).decode("utf-8", errors="replace")[:500]
                             yield sse_event(
-                                "progress",
-                                {
-                                    "stage": "Synthesizing audio on GPU...",
-                                    "percent": pct,
-                                    "generated_sec": round(gen_sec, 2),
-                                    "estimated_sec": est_sec,
-                                    "elapsed_sec": round(elapsed, 1),
-                                    "rtf": round(gen_sec / synth_elapsed, 2),
-                                    "chunks": chunks,
-                                },
+                                "error",
+                                {"detail": f"SGLang-Omni returned error ({resp.status_code}): {body}"},
                             )
+                            return
+
+                        async for chunk in resp.aiter_bytes():
+                            if not chunk:
+                                continue
+                            now = time.time()
+                            if first_chunk_time is None:
+                                first_chunk_time = now
+                            chunk_buf.extend(chunk)
+                            total_pcm_bytes += len(chunk)
+                            net_chunks += 1
+
+                            if now - last_emit >= 0.15:
+                                last_emit = now
+                                gen_sec = total_pcm_bytes / BYTES_PER_SEC_PCM16
+                                elapsed = now - start_time
+                                synth_elapsed = max(0.05, now - first_chunk_time)
+                                ratio = gen_sec / max(est_sec, 0.5)
+                                if ratio <= 1.0:
+                                    pct = int(12 + ratio * 76)
+                                else:
+                                    pct = int(min(94, 88 + (ratio - 1.0) * 6))
+                                stage_txt = (
+                                    f"Synthesizing chunk {c_idx}/{len(text_chunks)} on GPU..."
+                                    if len(text_chunks) > 1
+                                    else "Synthesizing audio on GPU..."
+                                )
+                                yield sse_event(
+                                    "progress",
+                                    {
+                                        "stage": stage_txt,
+                                        "percent": pct,
+                                        "generated_sec": round(gen_sec, 2),
+                                        "estimated_sec": est_sec,
+                                        "elapsed_sec": round(elapsed, 1),
+                                        "rtf": round(gen_sec / synth_elapsed, 2),
+                                        "chunks": net_chunks,
+                                    },
+                                )
+                    if chunk_buf:
+                        pcm_chunks.append(_strip_wav_header(bytes(chunk_buf)))
         except httpx.ConnectError:
             yield sse_event(
                 "error",
@@ -789,11 +897,12 @@ async def generate_speech_stream(req: GenerateRequest):
             yield sse_event("error", {"detail": f"Request to SGLang-Omni failed: {e}"})
             return
 
-        if not pcm_buf:
+        stitched_pcm = stitch_pcm16_chunks(pcm_chunks, sample_rate=SAMPLE_RATE)
+        if not stitched_pcm:
             yield sse_event("error", {"detail": "SGLang-Omni returned empty audio stream."})
             return
 
-        gen_sec = round(len(pcm_buf) / BYTES_PER_SEC_PCM16, 2)
+        gen_sec = round(len(stitched_pcm) / BYTES_PER_SEC_PCM16, 2)
         pitch = req.pitch_semitones if req.pitch_semitones is not None else voice.get("pitch_semitones", 0.0)
         speed = req.speed if req.speed is not None else voice.get("speed", 1.0)
         gain = req.gain_db if req.gain_db is not None else voice.get("gain_db", 0.0)
@@ -806,7 +915,7 @@ async def generate_speech_stream(req: GenerateRequest):
                 "generated_sec": gen_sec,
                 "estimated_sec": gen_sec,
                 "elapsed_sec": round(time.time() - start_time, 1),
-                "chunks": chunks,
+                "chunks": net_chunks,
             },
         )
 
@@ -814,10 +923,7 @@ async def generate_speech_stream(req: GenerateRequest):
         raw_wav = OUTPUTS_DIR / f"{item_id}_raw.wav"
         final_wav = OUTPUTS_DIR / f"{item_id}.wav"
 
-        if pcm_buf[:4] == b"RIFF":
-            raw_wav.write_bytes(bytes(pcm_buf))
-        else:
-            write_pcm16_to_wav(bytes(pcm_buf), raw_wav, SAMPLE_RATE)
+        write_pcm16_to_wav(stitched_pcm, raw_wav, SAMPLE_RATE)
 
         try:
             await asyncio.to_thread(
@@ -835,8 +941,11 @@ async def generate_speech_stream(req: GenerateRequest):
             "id": item_id,
             "text": text,
             "final_input": final_input,
+            "chunks_count": len(text_chunks),
             "voice_id": voice["id"],
             "voice_name": voice["name"],
+            "mood": ref_meta["mood"] if ref_meta else (req.mood or "auto"),
+            "ref_clip_id": ref_meta["id"] if ref_meta else None,
             "pitch_semitones": pitch,
             "speed": speed,
             "gain_db": gain,
@@ -868,12 +977,38 @@ async def generate_speech(req: GenerateRequest):
 
     voices = get_voices_list()
     voice = next((v for v in voices if v["id"] == req.voice_id), DEFAULT_VOICE)
-    final_input, payload = build_sglang_payload(text, voice, stream=False)
+
+    text_chunks = chunk_text_for_tts(text)
+    if not text_chunks:
+        raise HTTPException(status_code=400, detail="Input text cannot be empty after normalization.")
+
+    locked_refs, ref_meta = resolve_voice_reference(voice, text, mood=req.mood)
+    final_input = " ".join(text_chunks)
 
     start_time = time.time()
+    pcm_chunks: list[bytes] = []
     try:
         async with httpx.AsyncClient(timeout=600.0) as client:
-            resp = await client.post(f"{SGLANG_URL}/v1/audio/speech", json=payload)
+            for chunk_text in text_chunks:
+                _, payload = build_sglang_payload(
+                    chunk_text,
+                    voice,
+                    stream=False,
+                    references=locked_refs,
+                    temperature=req.temperature,
+                    top_p=req.top_p,
+                    repetition_penalty=req.repetition_penalty,
+                )
+                resp = await client.post(f"{SGLANG_URL}/v1/audio/speech", json=payload)
+                if resp.status_code != 200:
+                    err_detail = resp.text[:500]
+                    raise HTTPException(
+                        status_code=resp.status_code,
+                        detail=f"SGLang-Omni returned error ({resp.status_code}): {err_detail}",
+                    )
+                pcm_chunks.append(_strip_wav_header(resp.content))
+    except HTTPException:
+        raise
     except httpx.ConnectError:
         raise HTTPException(
             status_code=503,
@@ -882,17 +1017,14 @@ async def generate_speech(req: GenerateRequest):
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Request to SGLang-Omni failed: {e}")
 
-    if resp.status_code != 200:
-        err_detail = resp.text[:500]
-        raise HTTPException(
-            status_code=resp.status_code,
-            detail=f"SGLang-Omni returned error ({resp.status_code}): {err_detail}",
-        )
+    stitched_pcm = stitch_pcm16_chunks(pcm_chunks, sample_rate=SAMPLE_RATE)
+    if not stitched_pcm:
+        raise HTTPException(status_code=502, detail="SGLang-Omni returned empty audio.")
 
     item_id = f"gen_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     raw_wav = OUTPUTS_DIR / f"{item_id}_raw.wav"
     final_wav = OUTPUTS_DIR / f"{item_id}.wav"
-    raw_wav.write_bytes(resp.content)
+    write_pcm16_to_wav(stitched_pcm, raw_wav, SAMPLE_RATE)
 
     pitch = req.pitch_semitones if req.pitch_semitones is not None else voice.get("pitch_semitones", 0.0)
     speed = req.speed if req.speed is not None else voice.get("speed", 1.0)
@@ -904,15 +1036,20 @@ async def generate_speech(req: GenerateRequest):
         raw_wav.unlink(missing_ok=True)
 
     elapsed = round(time.time() - start_time, 2)
+    gen_sec = round(len(stitched_pcm) / BYTES_PER_SEC_PCM16, 2)
     entry = {
         "id": item_id,
         "text": text,
         "final_input": final_input,
+        "chunks_count": len(text_chunks),
         "voice_id": voice["id"],
         "voice_name": voice["name"],
+        "mood": ref_meta["mood"] if ref_meta else (req.mood or "auto"),
+        "ref_clip_id": ref_meta["id"] if ref_meta else None,
         "pitch_semitones": pitch,
         "speed": speed,
         "gain_db": gain,
+        "audio_sec": gen_sec,
         "audio_url": f"/api/outputs/{item_id}.wav",
         "elapsed_sec": elapsed,
         "created_at": int(time.time()),

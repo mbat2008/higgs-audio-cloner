@@ -215,6 +215,7 @@ async function generateSpeech() {
       body: JSON.stringify({
         text,
         voice_id: state.activeVoiceId,
+        mood: $("moodSelect") ? $("moodSelect").value : "auto",
         pitch_semitones: parseFloat($("pitchSlider").value),
         speed: parseFloat($("speedSlider").value),
         gain_db: parseFloat($("gainSlider").value),
@@ -282,7 +283,9 @@ async function generateSpeech() {
     );
 
     $("playerCard").classList.remove("hidden");
-    $("playerMeta").textContent = `Voice: ${finalData.voice_name} • ${finalData.audio_sec ? finalData.audio_sec + "s audio • " : ""}${finalData.elapsed_sec}s`;
+    const moodInfo = finalData.ref_clip_id ? ` • mood: ${finalData.mood}` : "";
+    const chunkInfo = finalData.chunks_count > 1 ? ` • ${finalData.chunks_count} chunks` : "";
+    $("playerMeta").textContent = `Voice: ${finalData.voice_name}${moodInfo}${chunkInfo} • ${finalData.audio_sec ? finalData.audio_sec + "s audio • " : ""}${finalData.elapsed_sec}s`;
     $("mainAudio").src = finalData.audio_url;
     $("mainAudio").play().catch(() => {});
     $("downloadBtn").href = finalData.audio_url;

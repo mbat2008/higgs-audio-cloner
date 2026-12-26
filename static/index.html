@@ -77,6 +77,16 @@
           <!-- Voice Tuning Sliders -->
           <div class="tuning-bar">
             <div class="slider-group">
+              <label for="moodSelect">Reference Mood</label>
+              <select id="moodSelect" style="background: var(--bg-input, #1a1b26); color: inherit; border: 1px solid var(--border, #2e3248); border-radius: 6px; padding: 4px 8px; font-size: 0.85rem;">
+                <option value="auto">Auto (Match Text/Tags)</option>
+                <option value="sleepy_casual">Sleepy / Casual (Default)</option>
+                <option value="focused_gaming">Focused / Gaming</option>
+                <option value="serious_trial">Serious / Trial</option>
+                <option value="soft_emotional">Soft / Emotional</option>
+              </select>
+            </div>
+            <div class="slider-group">
               <label for="pitchSlider">Pitch <span id="pitchVal">0.0 st</span></label>
               <input id="pitchSlider" type="range" min="-12" max="12" step="0.5" value="0" />
             </div>
