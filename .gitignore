@@ -1,0 +1,9 @@
+# Personal voices, generated clips & runtime logs
+voices/
+outputs/
+.browser-profile/
+*.log
+*.pid
+*.zip
+__pycache__/
+*.pyc

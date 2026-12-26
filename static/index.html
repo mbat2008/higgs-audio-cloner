@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Higgs Audio v3 Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo">🎙️</div>
+        <div>
+          <h1>Higgs Audio v3 Studio</h1>
+          <span class="subtitle">Local SGLang-Omni TTS &amp; Voice Lab</span>
+        </div>
+      </div>
+      <div class="status-group">
+        <div id="gpuStatus" class="status-pill gpu-pill hidden">
+          <span id="gpuStatusText">GPU --</span>
+        </div>
+        <div id="serverStatus" class="status-pill offline">
+          <span class="dot"></span>
+          <span id="serverStatusText">Checking SGLang-Omni...</span>
+        </div>
+        <button id="shutdownBtn" class="btn btn-danger btn-sm" title="Stop SGLang-Omni & free GPU VRAM">Stop Server</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Left Sidebar: Voices -->
+      <aside class="sidebar">
+        <div class="panel-header">
+          <h2>Voices</h2>
+          <button id="newVoiceBtn" class="btn btn-primary btn-sm">+ New Voice</button>
+        </div>
+        <p class="hint">Select a voice, or create/edit custom voices with reference audio cloning &amp; vocal tuning.</p>
+        <div id="voiceList" class="voice-list"></div>
+      </aside>
+
+      <!-- Main Stage: Script Editor, Acting Tags, Controls, Player -->
+      <main class="main-stage">
+        <!-- Inline Acting Tags -->
+        <section class="card">
+          <div class="card-header">
+            <h3>Inline Acting Tags</h3>
+            <div class="tag-tabs" id="tagTabs">
+              <button class="tab active" data-cat="emotion">Emotions</button>
+              <button class="tab" data-cat="style">Styles</button>
+              <button class="tab" data-cat="prosody">Prosody</button>
+              <button class="tab" data-cat="sfx">SFX</button>
+            </div>
+          </div>
+          <div id="tagPills" class="tag-pills"></div>
+        </section>
+
+        <!-- Text Input -->
+        <section class="card editor-card">
+          <div class="card-header">
+            <div class="editor-title-row">
+              <h3>Script</h3>
+              <span id="activeVoiceBadge" class="badge">Voice: Default Voice</span>
+            </div>
+            <div class="editor-actions">
+              <button id="sampleBtn" class="btn btn-ghost btn-sm">Load Sample</button>
+              <button id="clearBtn" class="btn btn-ghost btn-sm">Clear</button>
+            </div>
+          </div>
+          <textarea
+            id="scriptInput"
+            rows="6"
+            placeholder="Type what you want spoken... Click any acting tag above to insert it at your cursor!&#10;&#10;Example: <|style:whispering|>Wait, did you hear that? <|prosody:pause|><|sfx:laughter|>Hehe, just kidding!"
+          ></textarea>
+
+          <!-- Voice Tuning Sliders -->
+          <div class="tuning-bar">
+            <div class="slider-group">
+              <label for="pitchSlider">Pitch <span id="pitchVal">0.0 st</span></label>
+              <input id="pitchSlider" type="range" min="-12" max="12" step="0.5" value="0" />
+            </div>
+            <div class="slider-group">
+              <label for="speedSlider">Speed <span id="speedVal">1.00x</span></label>
+              <input id="speedSlider" type="range" min="0.5" max="2.0" step="0.05" value="1.0" />
+            </div>
+            <div class="slider-group">
+              <label for="gainSlider">Gain <span id="gainVal">0.0 dB</span></label>
+              <input id="gainSlider" type="range" min="-12" max="12" step="0.5" value="0" />
+            </div>
+            <button id="resetTuningBtn" class="btn btn-ghost btn-sm" title="Reset to voice defaults">Reset</button>
+          </div>
+
+          <div class="generate-row">
+            <span class="shortcut-hint">Ctrl + Enter to generate</span>
+            <button id="generateBtn" class="btn btn-primary btn-lg">
+              <span id="generateBtnText">Generate Speech</span>
+            </button>
+          </div>
+
+          <!-- Live Generation Progress Panel -->
+          <div id="genProgressBox" class="progress-box hidden">
+            <div class="progress-top">
+              <span id="genProgressStage" class="progress-stage">Preparing...</span>
+              <span id="genProgressPct" class="progress-pct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="genProgressFill" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <div id="genProgressMeta" class="progress-meta">
+              <span>Audio: 0.0s</span>
+              <span>Elapsed: 0.0s</span>
+            </div>
+          </div>
+
+          <div id="errorBanner" class="error-banner hidden"></div>
+        </section>
+
+        <!-- Current Output Player -->
+        <section id="playerCard" class="card player-card hidden">
+          <div class="card-header">
+            <div>
+              <h3>Latest Generation</h3>
+              <span id="playerMeta" class="subtitle"></span>
+            </div>
+            <a id="downloadBtn" class="btn btn-secondary btn-sm" download>Download WAV</a>
+          </div>
+          <audio id="mainAudio" controls class="audio-player"></audio>
+        </section>
+
+        <!-- History -->
+        <section class="card">
+          <div class="card-header">
+            <h3>History</h3>
+            <span id="historyCount" class="subtitle">0 clips</span>
+          </div>
+          <div id="historyList" class="history-list">
+            <div class="empty-state">Generated audio clips will appear here.</div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Create / Edit Voice Modal -->
+  <div id="voiceModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="modalTitle">New Custom Voice</h2>
+        <button id="closeModalBtn" class="btn-icon">&times;</button>
+      </div>
+      <form id="voiceForm" class="modal-body">
+        <input type="hidden" id="voiceIdField" />
+
+        <div class="form-group">
+          <label for="voiceNameField">Voice Name *</label>
+          <input id="voiceNameField" type="text" required placeholder="e.g. Narrator, Deep Radio, My Voice" />
+        </div>
+
+        <div class="form-group">
+          <label for="voiceDescField">Description</label>
+          <input id="voiceDescField" type="text" placeholder="Short note about this voice..." />
+        </div>
+
+        <div class="form-group">
+          <label>Reference Audio Samples (ZIP, Multiple Clips, Single File, or Mic)</label>
+          <p class="hint">
+            Upload a <strong>.zip</strong> of voice samples (with optional matching <code>.txt</code> transcripts), select multiple audio files, or record with your mic. Samples are trimmed &amp; stitched into a clean 24 kHz reference clip.
+          </p>
+          <div class="audio-source-row">
+            <input id="voiceAudioFile" type="file" accept="audio/*,.zip,application/zip" multiple />
+            <button type="button" id="recordBtn" class="btn btn-secondary btn-sm">🎤 Record Mic</button>
+          </div>
+          <div id="selectedFilesHint" class="hint hidden"></div>
+          <div id="recordingStatus" class="recording-status hidden">Recording... 0s</div>
+
+          <div class="slider-group" style="margin-top:6px;">
+            <label for="modalMaxRefSec">Max Combined Reference Length <span id="modalMaxRefSecVal">24s</span></label>
+            <input id="modalMaxRefSec" type="range" min="5" max="28" step="1" value="24" />
+          </div>
+
+          <div id="existingAudioPreview" class="audio-preview hidden">
+            <div style="flex:1; display:flex; flex-direction:column; gap:4px;">
+              <span id="combinedAudioLabel" class="hint">Combined Master Reference</span>
+              <audio id="voicePreviewAudio" controls></audio>
+            </div>
+            <button type="button" id="removeAudioBtn" class="btn btn-danger btn-sm">Clear All</button>
+          </div>
+
+          <div id="samplesListWrap" class="samples-wrap hidden">
+            <div class="samples-header">
+              <span id="samplesCountLabel" class="hint">0 extracted samples</span>
+              <label class="inline-check"><input id="replaceSamplesCheck" type="checkbox" /> Replace existing samples on upload</label>
+            </div>
+            <div id="samplesList" class="samples-list"></div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="voiceRefTextField">Reference Audio Transcript</label>
+          <textarea
+            id="voiceRefTextField"
+            rows="2"
+            placeholder="Exact words spoken in the reference audio clip (helps cloning accuracy)."
+          ></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="voicePrefixField">Default Style / Emotion Tags (auto-prepended)</label>
+          <input
+            id="voicePrefixField"
+            type="text"
+            placeholder="e.g. <|style:whispering|> or <|emotion:elation|><|prosody:expressive_high|>"
+          />
+        </div>
+
+        <div class="modal-sliders">
+          <div class="slider-group">
+            <label for="modalPitch">Default Pitch <span id="modalPitchVal">0.0 st</span></label>
+            <input id="modalPitch" type="range" min="-12" max="12" step="0.5" value="0" />
+          </div>
+          <div class="slider-group">
+            <label for="modalSpeed">Default Speed <span id="modalSpeedVal">1.00x</span></label>
+            <input id="modalSpeed" type="range" min="0.5" max="2.0" step="0.05" value="1.0" />
+          </div>
+          <div class="slider-group">
+            <label for="modalGain">Default Gain <span id="modalGainVal">0.0 dB</span></label>
+            <input id="modalGain" type="range" min="-12" max="12" step="0.5" value="0" />
+          </div>
+        </div>
+
+        <div id="voiceSaveProgress" class="progress-box hidden">
+          <div class="progress-top">
+            <span id="voiceSaveStage" class="progress-stage">Saving voice profile...</span>
+            <span id="voiceSavePct" class="progress-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="voiceSaveFill" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="deleteVoiceBtn" class="btn btn-danger hidden">Delete Voice</button>
+          <div class="spacer"></div>
+          <button type="button" id="cancelModalBtn" class="btn btn-ghost">Cancel</button>
+          <button type="submit" id="saveVoiceSubmitBtn" class="btn btn-primary">Save Voice</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

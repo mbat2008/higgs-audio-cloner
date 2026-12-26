@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7c5cff"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#dbeafe"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#bg)"/>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="4"/>
+  <!-- Stylized studio waveform + mic capsule -->
+  <rect x="52" y="108" width="16" height="40" rx="8" fill="url(#wave)" opacity="0.82"/>
+  <rect x="80" y="82" width="16" height="92" rx="8" fill="url(#wave)" opacity="0.92"/>
+  <rect x="108" y="54" width="40" height="106" rx="20" fill="url(#wave)"/>
+  <path d="M90 128a38 38 0 0 0 76 0" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round"/>
+  <line x1="128" y1="166" x2="128" y2="196" stroke="#ffffff" stroke-width="11" stroke-linecap="round"/>
+  <line x1="104" y1="196" x2="152" y2="196" stroke="#ffffff" stroke-width="11" stroke-linecap="round"/>
+  <rect x="160" y="82" width="16" height="92" rx="8" fill="url(#wave)" opacity="0.92"/>
+  <rect x="188" y="108" width="16" height="40" rx="8" fill="url(#wave)" opacity="0.82"/>
+</svg>

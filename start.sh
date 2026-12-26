@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+STUDIO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VENV="${HIGGS_VENV:-$HOME/higgs-venv}"
+FP8_DIR="${HIGGS_FP8_DIR:-$HOME/higgs-audio-v3-tts-4b-fp8}"
+SGLANG_PORT="${SGLANG_PORT:-8000}"
+WEB_PORT="${WEB_PORT:-7860}"
+USE_CPU=0
+
+for arg in "$@"; do
+  if [[ "$arg" == "--cpu" ]]; then
+    USE_CPU=1
+  fi
+done
+
+if [[ ! -d "$VENV" ]]; then
+  echo "Error: Virtual environment not found at $VENV. Run ./install.sh first."
+  exit 1
+fi
+
+source "$VENV/bin/activate"
+
+# Auto-locate bundled NVIDIA CUDA toolkit inside the venv (if system CUDA_HOME is not set)
+if [[ -z "${CUDA_HOME:-}" ]]; then
+  FOUND_CUDA="$(find "$VENV"/lib/python*/site-packages/nvidia -maxdepth 2 -name "nvcc" 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$FOUND_CUDA" ]]; then
+    export CUDA_HOME="$(dirname "$(dirname "$FOUND_CUDA")")"
+  fi
+fi
+
+export NVCC_PREPEND_FLAGS="${NVCC_PREPEND_FLAGS:--DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK}"
+export SGLANG_ENABLE_JIT_DEEPGEMM="${SGLANG_ENABLE_JIT_DEEPGEMM:-0}"
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+
+# Pick model path (prefer pre-quantized FP8 directory if present)
+if [[ -n "${HIGGS_MODEL:-}" ]]; then
+  MODEL="$HIGGS_MODEL"
+elif [[ -d "$FP8_DIR" && -f "$FP8_DIR/model.safetensors" ]]; then
+  MODEL="$FP8_DIR"
+else
+  MODEL="bosonai/higgs-audio-v3-tts-4b"
+fi
+
+# Auto-detect NVIDIA GPU VRAM (in MiB)
+GPU_VRAM_MB=0
+if [[ "$USE_CPU" -eq 0 ]] && command -v nvidia-smi >/dev/null 2>&1; then
+  GPU_VRAM_MB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 | tr -d ' ' || echo 0)"
+fi
+if [[ "${GPU_VRAM_MB:-0}" -eq 0 ]]; then
+  USE_CPU=1
+fi
+
+cleanup() {
+  echo ""
+  echo "Shutting down servers..."
+  [[ -n "${SGLANG_PID:-}" ]] && kill "$SGLANG_PID" 2>/dev/null || true
+  [[ -n "${WEB_PID:-}" ]] && kill "$WEB_PID" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+if [[ "$USE_CPU" -eq 1 ]]; then
+  echo "[1/2] Starting SGLang-Omni on CPU (4GiB KV cache) on port $SGLANG_PORT..."
+  SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+    --model-path "$MODEL" \
+    --host 127.0.0.1 \
+    --port "$SGLANG_PORT" \
+    --allowed-local-media-path "$STUDIO_DIR/voices" \
+    --tts_engine.engine.kv_cache_bytes 4GiB &
+elif [[ "$GPU_VRAM_MB" -ge 12000 ]]; then
+  echo "[1/2] Starting SGLang-Omni on GPU (${GPU_VRAM_MB} MiB VRAM, FP8) on port $SGLANG_PORT..."
+  sgl-omni serve \
+    --model-path "$MODEL" \
+    --host 127.0.0.1 \
+    --port "$SGLANG_PORT" \
+    --allowed-local-media-path "$STUDIO_DIR/voices" \
+    --tts_engine.engine.attention_backend triton \
+    --tts_engine.engine.sampling_backend pytorch \
+    --tts_engine.engine.quantization fp8 \
+    --tts_engine.engine.kv_cache_dtype fp8_e4m3 \
+    --tts_engine.engine.mem_fraction_static 0.80 &
+else
+  echo "[1/2] Starting SGLang-Omni (100% GPU Pre-Quantized FP8 tuned for 8 GB VRAM) on port $SGLANG_PORT..."
+  echo "      (Tip: for CPU-only fallback, run: ./start.sh --cpu)"
+  sgl-omni serve \
+    --model-path "$MODEL" \
+    --host 127.0.0.1 \
+    --port "$SGLANG_PORT" \
+    --allowed-local-media-path "$STUDIO_DIR/voices" \
+    --audio_encoder.factory.device cpu \
+    --tts_engine.engine.attention_backend triton \
+    --tts_engine.engine.sampling_backend pytorch \
+    --tts_engine.engine.quantization fp8 \
+    --tts_engine.engine.kv_cache_dtype fp8_e4m3 \
+    --tts_engine.engine.mem_fraction_static 0.85 \
+    --tts_engine.engine.max_running_requests 1 \
+    --tts_engine.engine.disable_cuda_graph true \
+    --tts_engine.factory.max_new_tokens 1200 &
+fi
+SGLANG_PID=$!
+
+echo "[2/2] Starting Higgs Audio v3 Web Studio on http://localhost:$WEB_PORT ..."
+SGLANG_URL="http://127.0.0.1:$SGLANG_PORT" \
+HIGGS_MODEL="$MODEL" \
+  uvicorn backend:app --app-dir "$STUDIO_DIR" --host 0.0.0.0 --port "$WEB_PORT" &
+WEB_PID=$!
+
+echo ""
+echo "========================================================"
+echo "  Web Studio:   http://localhost:$WEB_PORT"
+echo "  SGLang-Omni:  http://localhost:$SGLANG_PORT"
+echo "  Press Ctrl+C to stop both servers."
+echo "========================================================"
+
+wait
